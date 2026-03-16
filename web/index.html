@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RAG Chat</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <div class="brand">RAG Chat</div>
+          <button id="newChatBtn" class="btn btn-primary">新对话</button>
+        </div>
+        <div class="sidebar-section-title">历史对话</div>
+        <div id="chatList" class="chat-list"></div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div id="activeChatTitle" class="active-chat-title">新对话</div>
+          <div class="topbar-right">
+            <button id="clearBtn" class="btn btn-ghost">清空</button>
+          </div>
+        </header>
+
+        <section id="messages" class="messages"></section>
+
+        <footer class="composer">
+          <div class="composer-inner">
+            <textarea
+              id="input"
+              class="input"
+              placeholder="输入问题（会从本地文档检索后再调用模型回答）"
+              rows="2"
+            ></textarea>
+            <button id="sendBtn" class="btn btn-primary">发送</button>
+          </div>
+          <div class="hint">
+            <span>提示：</span>
+            <button class="chip" data-suggest="How does Alice meet the Mad Hatter?">示例问题</button>
+            <button class="chip" data-suggest="Who is the White Rabbit?">白兔是谁？</button>
+            <button class="chip" data-suggest="What happens at the tea party?">茶会发生了什么？</button>
+          </div>
+        </footer>
+      </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
+
