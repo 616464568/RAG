@@ -16,6 +16,7 @@ server.py
 - HF_EMBEDDING_MODEL：控制本地 embeddings 模型（默认 sentence-transformers/all-MiniLM-L6-v2）
 - USE_DEEPSEEK_EMBEDDINGS / DEEPSEEK_EMBEDDING_MODEL：可选切换到 DeepSeek embeddings（需网关支持）
 - TOP_K：检索召回条数（默认 5）
+- MEMORY_MAX_MESSAGES：多轮记忆携带的历史消息条数上限（默认 10）
 """
 
 # ==================== 导入依赖模块 ====================
@@ -24,7 +25,7 @@ import uuid
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -35,6 +36,9 @@ from langchain.prompts import ChatPromptTemplate
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_openai import OpenAIEmbeddings
 
+# 导入 create_database 中的增量更新函数
+from create_database import add_single_document
+
 # 加载 .env 文件中的环境变量
 load_dotenv()
 # 关闭 Chroma 的匿名遥测（避免在控制台输出 telemetry 相关报错/提示）
@@ -44,17 +48,28 @@ os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 BASE_DIR = Path(__file__).resolve().parent  # 获取当前文件所在目录的绝对路径
 WEB_DIR = BASE_DIR / "web"                  # 前端静态资源目录
 CHROMA_PATH = os.getenv("CHROMA_PATH", "chroma")  # 向量数据库存储路径，默认为 chroma
+DATA_PATH = BASE_DIR / "data" / "books"     # 原始数据存储路径
+
+# 确保数据目录存在
+if not DATA_PATH.exists():
+    DATA_PATH.mkdir(parents=True, exist_ok=True)
 
 # ==================== RAG Prompt 模板 ====================
 # 要求模型只根据检索到的上下文回答，避免"自由发挥"
 PROMPT_TEMPLATE = """
-Answer the question based only on the following context:
+You are a helpful assistant.
 
+Conversation so far (use this to keep multi-turn continuity, e.g., user preferences, names, follow-up questions):
+{history}
+
+Retrieved context from the user's documents (use this for factual answers about the documents):
 {context}
 
----
+Rules:
+1) Answer the user's latest question using the conversation so far and the retrieved context.
+2) If the answer is not in either the conversation history or the retrieved context, say you don't know.
 
-Answer the question based on the above context: {question}
+User question: {question}
 """
 
 # ==================== 创建 FastAPI 应用 ====================
@@ -67,15 +82,16 @@ if WEB_DIR.exists():
 
 
 # ==================== 请求/响应数据模型 ====================
-class ChatRequest(BaseModel):
+class ChatRequest(BaseModel):   #DTO
     """
     聊天请求体结构
     """
     message: str              # 用户输入的问题
     session_id: str | None = None  # 前端会话 id（用于区分会话；本示例不在服务端存储历史，仅透传给前端）
+    history: list[dict] | None = None  # 可选：前端携带的历史对话（用于多轮记忆）
 
 
-class ChatResponse(BaseModel):
+class ChatResponse(BaseModel):  #VO
     """
     聊天响应体结构
     """
@@ -162,6 +178,46 @@ def index():
 
 
 # ==================== 路由：聊天接口 ====================
+@app.post("/api/upload")
+async def upload_file(file: UploadFile = File(...)):
+    """
+    处理文件上传并更新向量数据库
+    
+    Args:
+        file (UploadFile): 上传的文件对象
+    
+    Returns:
+        dict: 上传结果
+    """
+    # 1. 验证文件类型（仅支持 .md）
+    filename = file.filename
+    if not filename.endswith(".md"):
+        raise HTTPException(status_code=400, detail="目前仅支持上传 .md 文件")
+    
+    # 2. 保存文件到 data/books
+    # UploadFile 是 FastAPI 对上传文件的封装，file.read() 会读出 bytes
+    # 这里用二进制方式写入（wb），等价于 Java 里使用 FileOutputStream 写文件
+    save_path = DATA_PATH / filename
+    try:
+        content = await file.read()
+        with open(save_path, "wb") as f:
+            f.write(content)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"文件保存失败: {str(e)}")
+        
+    # 3. 触发增量更新（添加到向量库）
+    # add_single_document 会做三件事：
+    # 1) 读取这个 md 文件 -> 2) 切分成 chunk -> 3) 追加写入 chroma/
+    # 这是同步函数，因此上传接口会等待入库完成后再返回（个人项目可接受；文件很大时才需要做异步队列）
+    try:
+        add_single_document(str(save_path))
+    except Exception as e:
+        # 如果更新失败，建议删除已保存的文件，避免数据不一致（这里暂不删除，方便排查）
+        raise HTTPException(status_code=500, detail=f"更新知识库失败: {str(e)}")
+
+    return {"filename": filename, "message": "上传成功并已加入知识库"}
+
+
 @app.post("/api/chat", response_model=ChatResponse)
 def chat(req: ChatRequest):
     """
@@ -227,11 +283,25 @@ def chat(req: ChatRequest):
         context_text = "\n\n---\n\n".join([doc.page_content for doc, _score in results])
 
     # ========== 步骤 5: 生成回答 ==========
+    history_items = req.history or []
+    max_messages = int(os.getenv("MEMORY_MAX_MESSAGES", "10"))
+    history_lines: list[str] = []
+    for item in history_items[-max_messages:]:
+        role = (item.get("role") or "").strip().lower()
+        content = (item.get("content") or "").strip()
+        if role not in ("user", "assistant"):
+            continue
+        if not content:
+            continue
+        prefix = "User" if role == "user" else "Assistant"
+        history_lines.append(f"{prefix}: {content}")
+    history_text = "\n".join(history_lines) if history_lines else "(empty)"
+
     # 创建 Prompt 模板
     prompt_template = ChatPromptTemplate.from_template(PROMPT_TEMPLATE)
 
     # 格式化 prompt：将上下文和问题填入模板
-    prompt = prompt_template.format(context=context_text, question=message)
+    prompt = prompt_template.format(history=history_text, context=context_text, question=message)
 
     # 获取 LLM 模型实例
     model = get_llm()
@@ -253,22 +323,3 @@ def chat(req: ChatRequest):
         sources=sources,            # 来源列表
         retrieved=retrieved_items   # 检索详情
     )
-"""
-server.py
-
-作用：
-- 提供一个最小的 Web 服务：
-  1) GET /          返回前端页面（web/index.html）
-  2) POST /api/chat 接收用户输入，执行 RAG（检索 + 生成）并返回回答
-
-页面结构（类豆包简化版）：
-- 左侧：会话列表（浏览器本地 localStorage 保存）
-- 中间：对话消息流
-- 底部：输入框 + 发送按钮
-
-环境变量（.env）常用项：
-- DEEPSEEK_API_KEY / DEEPSEEK_BASE_URL / DEEPSEEK_CHAT_MODEL：控制生成模型
-- HF_EMBEDDING_MODEL：控制本地 embeddings 模型（默认 sentence-transformers/all-MiniLM-L6-v2）
-- USE_DEEPSEEK_EMBEDDINGS / DEEPSEEK_EMBEDDING_MODEL：可选切换到 DeepSeek embeddings（需网关支持）
-- TOP_K：检索召回条数（默认 5）
-"""

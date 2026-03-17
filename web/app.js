@@ -182,6 +182,8 @@ async function sendMessage() {
   const content = dom.input.value.trim();
   if (!content) return;
 
+  const memoryMaxMessages = 10;
+
   dom.input.value = "";
   const userMsg = { role: "user", content, ts: nowTs() };
   session.messages.push(userMsg);
@@ -199,10 +201,22 @@ async function sendMessage() {
   renderMessages();
 
   try {
+    let history = session.messages
+      .filter((m) => !m._pending)
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .map((m) => ({ role: m.role, content: String(m.content || "") }));
+
+    if (history.length && history[history.length - 1].role === "user") {
+      const last = history[history.length - 1].content.trim();
+      if (last === content) history = history.slice(0, -1);
+    }
+
+    history = history.slice(-memoryMaxMessages);
+
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: content, session_id: session.id }),
+      body: JSON.stringify({ message: content, session_id: session.id, history }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -240,6 +254,55 @@ async function sendMessage() {
   }
 }
 
+// ========== 文件上传逻辑 ==========
+const uploadInput = document.getElementById("uploadInput");
+const uploadStatus = document.getElementById("uploadStatus");
+
+uploadInput.addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  if (!file.name.endsWith(".md")) {
+    toast("目前仅支持上传 .md 文件");
+    uploadInput.value = ""; // 重置
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  uploadStatus.textContent = "上传并处理中...";
+  uploadStatus.style.color = "#6b7280";
+
+  try {
+    const res = await fetch("/api/upload", {
+      method: "POST",
+      body: formData,
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || "上传失败");
+    }
+
+    uploadStatus.textContent = "✅ " + data.filename + " 已加入知识库";
+    uploadStatus.style.color = "#10b981";
+    toast("文档上传成功！");
+    
+    // 3秒后清除状态
+    setTimeout(() => {
+      uploadStatus.textContent = "";
+    }, 3000);
+  } catch (err) {
+    console.error(err);
+    uploadStatus.textContent = "❌ " + (err.message || "上传出错");
+    uploadStatus.style.color = "#ef4444";
+    toast("上传出错：" + err.message);
+  } finally {
+    uploadInput.value = ""; // 允许再次上传同名文件
+  }
+});
+
 dom.newChatBtn.addEventListener("click", newChat);
 dom.clearBtn.addEventListener("click", clearActive);
 dom.sendBtn.addEventListener("click", sendMessage);
@@ -261,4 +324,3 @@ document.querySelectorAll(".chip").forEach((btn) => {
 
 renderSidebar();
 renderMessages();
-

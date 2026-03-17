@@ -67,6 +67,12 @@ USE_DEEPSEEK_EMBEDDINGS=true
 DEEPSEEK_EMBEDDING_MODEL=deepseek-embedding-v2
 ```
 
+多轮对话记忆（简易版）默认由前端携带最近 N 条历史消息发给后端，你可以通过环境变量调整长度：
+
+```bash
+MEMORY_MAX_MESSAGES=10
+```
+
 ### 3）创建向量数据库（首次/文档更新后需要）
 
 ```bash

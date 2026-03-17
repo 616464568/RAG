@@ -37,6 +37,13 @@
             ></textarea>
             <button id="sendBtn" class="btn btn-primary">发送</button>
           </div>
+          <div class="composer-toolbar">
+            <label for="uploadInput" class="btn btn-secondary btn-sm">
+              📄 上传文档 (.md)
+            </label>
+            <input type="file" id="uploadInput" accept=".md" style="display: none" />
+            <span id="uploadStatus" class="upload-status"></span>
+          </div>
           <div class="hint">
             <span>提示：</span>
             <button class="chip" data-suggest="How does Alice meet the Mad Hatter?">示例问题</button>

@@ -145,29 +145,32 @@ def split_text(documents: list[Document]):
     print(f"Split {len(documents)} documents into {len(chunks)} chunks.")
 
     # 调试输出：打印其中一个文本块的内容和元数据（方便确认切分效果）
-    document = chunks[10]
-    print(document.page_content)
-    print(document.metadata)
+    if chunks:
+        debug_doc = chunks[min(10, len(chunks) - 1)]
+        print(debug_doc.page_content)
+        print(debug_doc.metadata)
 
     return chunks
 
 
-def save_to_chroma(chunks: list[Document]):
+def save_to_chroma(chunks: list[Document], clear_existing: bool = True):
     """
     保存文本块到 Chroma 向量数据库
     
     Args:
         chunks (list[Document]): 已分割的文本块列表
+        clear_existing (bool): 是否清除已存在的数据库目录（默认 True，用于全量重建）
         
     Note:
-        每次执行前会清除旧的数据库，确保数据一致性
+        如果 clear_existing=False，则会追加数据到现有库（增量更新）
     """
     # 检查并删除已存在的数据库目录，避免数据冲突
-    # 注意：如果你不想每次重建都清库，可以把这段删除逻辑去掉
-    if os.path.exists(CHROMA_PATH):
+    if clear_existing and os.path.exists(CHROMA_PATH):
         shutil.rmtree(CHROMA_PATH)
 
     # 从文本块创建 Chroma 向量数据库：
+    # - 如果是全量重建（clear_existing=True），上面已经把旧的 chroma/ 删掉了
+    # - 如果是增量更新（clear_existing=False），Chroma 会在同一个持久化目录下继续追加向量数据
     # - get_embedding_function() 会决定使用 DeepSeek embeddings 还是本地 embeddings
     # - persist_directory 指定持久化目录，之后 query_data.py 会从同一目录加载
     db = Chroma.from_documents(
@@ -180,6 +183,35 @@ def save_to_chroma(chunks: list[Document]):
     db.persist()
     # 输出保存结果统计信息
     print(f"Saved {len(chunks)} chunks to {CHROMA_PATH}.")
+
+
+def add_single_document(file_path: str):
+    """
+    添加单个文档到向量数据库（增量更新）
+    
+    Args:
+        file_path (str): 文档路径（建议传绝对路径，避免工作目录变化导致找不到文件）
+    """
+    if not os.path.exists(file_path):
+        print(f"文件不存在: {file_path}")
+        return
+
+    # 1. 加载单个文件
+    # 这里直接复用 TextLoader，与 load_documents 保持一致
+    # TextLoader 的作用类似 Java 里把文件内容读成字符串，再封装成 Document 对象
+    loader = TextLoader(file_path, encoding="utf-8")
+    documents = loader.load()
+    
+    # 2. 切分
+    # 切分的目标：把长文档拆成更小的 chunk，便于向量检索时能精确命中相关片段
+    chunks = split_text(documents)
+    if not chunks:
+        print("未生成任何文本块，跳过存储")
+        return
+
+    # 3. 追加到 Chroma (clear_existing=False)
+    # 这里不会清空 chroma/，而是把新的 chunks 追加进去，实现“动态构建知识库”
+    save_to_chroma(chunks, clear_existing=False)
 
 
 if __name__ == "__main__":

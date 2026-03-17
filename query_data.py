@@ -121,6 +121,9 @@ def main():
     db = Chroma(persist_directory=CHROMA_PATH, embedding_function=embedding_function)
 
     # ========== 第三步：在数据库中搜索相关文档 ==========
+    # top_k：召回的候选 chunk 数量（类似数据库查询 limit）
+    # relevance_threshold：相关性阈值，太高会导致“明明检索到了但被过滤掉”
+    # 经验：本地 sentence-transformers 的分数一般不会像 OpenAI embeddings 那样高，0.2~0.6 很常见
     top_k = int(os.getenv("TOP_K", "5"))
     relevance_threshold = float(os.getenv("RELEVANCE_THRESHOLD", "0.3"))
 

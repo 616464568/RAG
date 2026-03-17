@@ -13,5 +13,6 @@ tiktoken==0.7.0  # For embeddings
 sentence-transformers==2.7.0
 fastapi==0.115.0
 uvicorn==0.30.6
+python-multipart==0.0.22
 
 # install markdown depenendies with: `pip install "unstructured[md]"` after install the requirements file. Leave this line commented out. 
